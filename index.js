@@ -166,6 +166,52 @@ app.post('/api/upload-image', async (req, res) => {
   }
 });
 
+// PATCH adjust stock (restock or shrinkage correction)
+app.patch('/api/products/:id/stock', async (req, res) => {
+  const { id } = req.params;
+  const adjustment = Number(req.body.adjustment);
+
+  if (!Number.isInteger(adjustment)) {
+    return res.status(400).json({ error: 'adjustment must be an integer' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const invRes = await client.query(
+      'SELECT quantity FROM inventory WHERE product_id = $1 FOR UPDATE',
+      [id]
+    );
+
+    if (invRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Product inventory not found' });
+    }
+
+    const current = Number(invRes.rows[0].quantity);
+    const next = current + adjustment;
+
+    if (next < 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Resulting stock cannot be negative' });
+    }
+
+    await client.query(
+      'UPDATE inventory SET quantity = $1 WHERE product_id = $2',
+      [next, id]
+    );
+
+    await client.query('COMMIT');
+    res.json({ success: true, product_id: Number(id), quantity: next });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
+  }
+});
+
 // POST online checkout
 app.post('/api/store-checkout', async (req, res) => {
   const { cart, totalAmount } = req.body;
