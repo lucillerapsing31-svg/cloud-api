@@ -144,14 +144,51 @@ app.put('/api/products/:id', async (req, res) => {
   }
 });
 
-// DELETE product (Added for completeness - necessary for Task A-J)
+// DELETE product (only if it has no order history)
 app.delete('/api/products/:id', async (req, res) => {
+  const { id } = req.params;
+  const client = await pool.connect();
   try {
-    const { id } = req.params;
-    await pool.query('DELETE FROM products WHERE id = $1', [id]);
+    await client.query('BEGIN');
+
+    const orderCheck = await client.query(
+      'SELECT COUNT(*)::int AS count FROM order_items WHERE product_id = $1',
+      [id]
+    );
+    if (orderCheck.rows[0].count > 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Cannot delete product because it has existing orders.' });
+    }
+
+    const prodRes = await client.query(
+      'SELECT image_url FROM products WHERE id = $1',
+      [id]
+    );
+    if (prodRes.rowCount === 0) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Product not found.' });
+    }
+
+    await client.query('DELETE FROM products WHERE id = $1', [id]);
+    await client.query('COMMIT');
+
+    // Optional best-effort Cloudinary cleanup for images stored in our folder
+    const imageUrl = prodRes.rows[0].image_url || '';
+    const match = imageUrl.match(/\/upload\/(?:v\d+\/)?(threadsync\/products\/[^.?#]+)(?:\.[a-zA-Z0-9]+)?(?:[?#].*)?$/);
+    if (match) {
+      try {
+        await cloudinary.uploader.destroy(match[1]);
+      } catch (e) {
+        console.warn('Cloudinary delete failed:', e.message);
+      }
+    }
+
     res.json({ success: true });
   } catch (err) {
+    await client.query('ROLLBACK');
     res.status(500).json({ error: err.message });
+  } finally {
+    client.release();
   }
 });
 
